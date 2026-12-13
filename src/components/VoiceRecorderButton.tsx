@@ -4,6 +4,8 @@ import { transcribeAudio } from '../lib/api';
 
 interface VoiceRecorderButtonProps {
   onTranscript: (text: string) => void;
+  onError?: (message: string) => void;
+  lang?: string;
   disabled?: boolean;
 }
 
@@ -24,7 +26,7 @@ interface SpeechRecognitionInstance {
   interimResults: boolean;
   continuous: boolean;
   onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((ev?: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
@@ -32,6 +34,8 @@ interface SpeechRecognitionInstance {
 
 export function VoiceRecorderButton({
   onTranscript,
+  onError,
+  lang = 'en-US',
   disabled,
 }: VoiceRecorderButtonProps) {
   const [recording, setRecording] = useState(false);
@@ -50,7 +54,7 @@ export function VoiceRecorderButton({
     if (SpeechRec) {
       try {
         const rec = new SpeechRec();
-        rec.lang = 'en-US';
+        rec.lang = lang;
         rec.interimResults = false;
         rec.continuous = false;
         rec.onresult = (ev) => {
@@ -60,7 +64,12 @@ export function VoiceRecorderButton({
             .trim();
           if (text) onTranscript(text);
         };
-        rec.onerror = () => setRecording(false);
+        rec.onerror = (ev) => {
+          setRecording(false);
+          if (ev?.error === 'not-allowed') {
+            onError?.('Microphone permission denied. Please allow microphone access.');
+          }
+        };
         rec.onend = () => setRecording(false);
         recognitionRef.current = rec;
         rec.start();
@@ -96,7 +105,7 @@ export function VoiceRecorderButton({
           const transcript = await transcribeAudio(base64, blob.type || 'audio/webm');
           if (transcript) onTranscript(transcript);
         } catch (err) {
-          console.error('Transcription error:', err);
+          onError?.(err instanceof Error ? err.message : 'Transcription failed.');
         } finally {
           setTranscribing(false);
         }
@@ -104,8 +113,8 @@ export function VoiceRecorderButton({
       mediaRecorderRef.current = recorder;
       recorder.start();
       setRecording(true);
-    } catch (err) {
-      console.error('Microphone access denied:', err);
+    } catch {
+      onError?.('Microphone access is unavailable or denied in this browser.');
     }
   };
 
@@ -126,8 +135,8 @@ export function VoiceRecorderButton({
       type="button"
       onClick={recording ? stopRecording : startRecording}
       disabled={disabled || transcribing}
-      title={recording ? 'Stop voice input' : 'Voice input'}
-      aria-label={recording ? 'Stop voice input' : 'Start voice input'}
+      title={recording ? 'Stop speech-to-text' : 'Speech-to-text dictation'}
+      aria-label={recording ? 'Stop speech-to-text' : 'Speech-to-text dictation'}
       className={`p-2.5 rounded-lg border transition-colors cursor-pointer shrink-0 ${
         recording
           ? 'bg-red-600 border-red-600 text-white hover:bg-red-700'
