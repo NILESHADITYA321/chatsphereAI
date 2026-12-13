@@ -1,0 +1,6 @@
+{
+  "name": "ChatSphere AI",
+  "description": "An intelligent AI chatbot, document intelligence workspace, and real-time private and group communication platform.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
