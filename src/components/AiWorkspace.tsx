@@ -160,6 +160,7 @@ export function AiWorkspace({
   const [summaryData, setSummaryData] = useState<ConversationSummaryResult | null>(null);
   const [isSummarizing, setIsSummarizing] = useState(false);
   const [ragSources, setRagSources] = useState<Array<{ fileName: string; score: number }>>([]);
+  const [convTextCache, setConvTextCache] = useState<Record<string, string>>({});
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -274,13 +275,64 @@ export function AiWorkspace({
     [conversations, activeConvId],
   );
 
+  // Lazily index message contents when user enters a search query
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!user || q.length < 2 || conversations.length === 0) return;
+    let cancelled = false;
+
+    const missing = conversations
+      .slice(0, 20)
+      .filter((c) => convTextCache[c.id] === undefined);
+    if (missing.length === 0) return;
+
+    Promise.all(
+      missing.map(async (conv) => {
+        try {
+          const snap = await getDocs(
+            query(
+              collection(db, 'aiConversations', conv.id, 'messages'),
+              where('userId', '==', user.uid),
+              limit(30),
+            ),
+          );
+          const combined = snap.docs
+            .map((d) => String((d.data() as { content?: string }).content || ''))
+            .join(' ')
+            .toLowerCase();
+          return [conv.id, combined] as const;
+        } catch {
+          return [conv.id, ''] as const;
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      setConvTextCache((prev) => {
+        const next = { ...prev };
+        for (const [id, text] of entries) {
+          next[id] = text;
+        }
+        return next;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, searchQuery, conversations, convTextCache]);
+
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return conversations
       .filter((c) => (categoryFilter === 'All' ? true : c.category === categoryFilter))
-      .filter((c) => (!q ? true : c.title.toLowerCase().includes(q) || c.mode.includes(q)))
+      .filter((c) => {
+        if (!q) return true;
+        const inTitle = c.title.toLowerCase().includes(q) || c.mode.includes(q);
+        const inMessages = (convTextCache[c.id] || '').includes(q);
+        return inTitle || inMessages;
+      })
       .sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  }, [conversations, searchQuery, categoryFilter]);
+  }, [conversations, searchQuery, categoryFilter, convTextCache]);
 
   const startNewChat = () => {
     setActiveConvId(null);

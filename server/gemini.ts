@@ -101,6 +101,9 @@ export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
   const result = await ai.models.embedContent({
     model: 'gemini-embedding-2',
     contents: texts,
+    config: {
+      outputDimensionality: 768,
+    },
   });
   return (result.embeddings ?? []).map((e) => e.values ?? []);
 }

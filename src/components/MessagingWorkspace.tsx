@@ -59,7 +59,15 @@ export function MessagingWorkspace({
   initialConversationId,
   onClearInitialConversation,
 }: MessagingWorkspaceProps) {
-  const { user, profile, privateInfo, socket, onlineUsers } = useAuth();
+  const {
+    user,
+    profile,
+    privateInfo,
+    socket,
+    onlineUsers,
+    notifications,
+    markNotificationRead,
+  } = useAuth();
   const [usersDirectory, setUsersDirectory] = useState<UserProfile[]>([]);
   const [blockedUids, setBlockedUids] = useState<string[]>([]);
   const [conversations, setConversations] = useState<ChatConversation[]>([]);
@@ -85,6 +93,7 @@ export function MessagingWorkspace({
   const [showNewRoomModal, setShowNewRoomModal] = useState(false);
   const [newRoomType, setNewRoomType] = useState<'private' | 'group'>('private');
   const [newGroupName, setNewGroupName] = useState('');
+  const [renameGroupText, setRenameGroupText] = useState('');
   const [selectedParticipantIds, setSelectedParticipantIds] = useState<string[]>([]);
   const [showGroupSettings, setShowGroupSettings] = useState(false);
   const [showGroupAiModal, setShowGroupAiModal] = useState(false);
@@ -236,6 +245,26 @@ export function MessagingWorkspace({
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  const unreadByConv = useMemo(() => {
+    const map = new Map<string, number>();
+    notifications.forEach((n) => {
+      if (!n.read && n.conversationId) {
+        map.set(n.conversationId, (map.get(n.conversationId) ?? 0) + 1);
+      }
+    });
+    return map;
+  }, [notifications]);
+
+  // Clear unread notifications when viewing a conversation
+  useEffect(() => {
+    if (!activeConvId) return;
+    notifications
+      .filter((n) => !n.read && n.conversationId === activeConvId)
+      .forEach((n) => {
+        markNotificationRead(n.id).catch(() => undefined);
+      });
+  }, [activeConvId, notifications, markNotificationRead]);
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeConvId) ?? null,
@@ -393,6 +422,50 @@ export function MessagingWorkspace({
 
       setInput('');
       setAttachment(null);
+
+      // Inline @AI assistant invocation when message starts with @AI
+      if (/^@ai\b/i.test(content)) {
+        const aiQuery = content.replace(/^@ai\b[:\s]*/i, '').trim() || 'Summarize recent messages.';
+        const transcript = [
+          ...messages
+            .filter((m) => !m.deleted)
+            .slice(-30)
+            .map((m) => `${m.senderName}: ${m.content}`),
+          `${senderName}: ${content}`,
+        ].join('\n');
+
+        const aiAnswer = await requestGroupAssistant({
+          prompt: aiQuery,
+          transcript,
+          language:
+            privateInfo?.preferredLanguage &&
+            privateInfo.preferredLanguage !== 'Auto-detect'
+              ? privateInfo.preferredLanguage
+              : 'English',
+        });
+
+        await addDoc(collection(db, 'conversations', activeConv.id, 'messages'), {
+          conversationId: activeConv.id,
+          senderId: user.uid,
+          senderName: 'ChatSphere AI Assistant',
+          content: aiAnswer.slice(0, BLUEPRINT_LIMITS.CHAT_MESSAGE_MAX),
+          messageType: 'ai_summary',
+          attachmentName: '',
+          attachmentType: '',
+          attachmentDataUrl: '',
+          readBy: [user.uid],
+          edited: false,
+          deleted: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        await updateDoc(doc(db, 'conversations', activeConv.id), {
+          lastMessagePreview: 'AI Assistant replied in chat',
+          lastMessageAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to send message.');
     } finally {
@@ -749,8 +822,10 @@ export function MessagingWorkspace({
                         {getConversationTitle(conv)}
                       </span>
                     </div>
-                    <span className="text-[11px] text-slate-400 capitalize shrink-0">
-                      {conv.type}
+                    <span className="text-[11px] text-slate-400 capitalize shrink-0 tabular-nums">
+                      {(unreadByConv.get(conv.id) ?? 0) > 0
+                        ? `${unreadByConv.get(conv.id)} new`
+                        : conv.type}
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-1">
@@ -847,7 +922,10 @@ export function MessagingWorkspace({
                 {activeConv.type === 'group' && (
                   <button
                     type="button"
-                    onClick={() => setShowGroupSettings(true)}
+                    onClick={() => {
+                      setRenameGroupText(activeConv.name);
+                      setShowGroupSettings(true);
+                    }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
                   >
                     <Settings2 className="w-3.5 h-3.5" />
@@ -1289,6 +1367,33 @@ export function MessagingWorkspace({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {activeConv.adminIds.includes(user?.uid || '') && (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={renameGroupText}
+                  onChange={(e) => setRenameGroupText(e.target.value)}
+                  placeholder="Rename group..."
+                  maxLength={100}
+                  className="flex-1 px-3 py-1.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextName = renameGroupText.trim().slice(0, 100);
+                    if (!nextName || nextName === activeConv.name) return;
+                    await updateDoc(doc(db, 'conversations', activeConv.id), {
+                      name: nextName,
+                      updatedAt: serverTimestamp(),
+                    });
+                  }}
+                  className="px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 cursor-pointer shrink-0"
+                >
+                  Rename
+                </button>
+              </div>
+            )}
 
             <div className="max-h-64 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
               {usersDirectory
